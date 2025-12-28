@@ -1,8 +1,8 @@
-#if os(macOS)
 import Foundation
 import SQLite3
 
-/// Reads cookies from Firefox profile cookie DBs (macOS).
+/// Reads cookies from Firefox profile cookie DBs.
+/// Works on both macOS and Linux - Firefox uses the same SQLite format.
 enum FirefoxCookieImporter {
     enum ImportError: LocalizedError {
         case cookieDBNotFound(path: String)
@@ -39,18 +39,12 @@ enum FirefoxCookieImporter {
     }
 
     static func loadCookiesFromAllProfiles(matchingDomains domains: [String]) throws -> [CookieSource] {
-        let roots: [(url: URL, labelPrefix: String)] = self.candidateHomes().map { home in
-            let root = home
-                .appendingPathComponent("Library")
-                .appendingPathComponent("Application Support")
-                .appendingPathComponent("Firefox")
-                .appendingPathComponent("Profiles")
-            return (root, "Firefox")
-        }
+        let roots = self.firefoxProfileRoots()
 
         var candidates: [FirefoxProfileCandidate] = []
         for root in roots {
-            candidates.append(contentsOf: Self.firefoxProfileCookieDBs(root: root.url, labelPrefix: root.labelPrefix))
+            candidates.append(
+                contentsOf: Self.firefoxProfileCookieDBs(root: root.url, labelPrefix: root.labelPrefix))
         }
         if candidates.isEmpty {
             let display = roots.map(\.url.path).joined(separator: " • ")
@@ -64,6 +58,27 @@ enum FirefoxCookieImporter {
                 matchingDomains: domains)
             guard !records.isEmpty else { return nil }
             return CookieSource(label: candidate.label, records: records)
+        }
+    }
+
+    // MARK: - Platform-specific profile paths
+
+    private static func firefoxProfileRoots() -> [(url: URL, labelPrefix: String)] {
+        self.candidateHomes().map { home in
+            #if os(Linux)
+            // Linux: ~/.mozilla/firefox/
+            let root = home
+                .appendingPathComponent(".mozilla", isDirectory: true)
+                .appendingPathComponent("firefox", isDirectory: true)
+            #else
+            // macOS: ~/Library/Application Support/Firefox/Profiles/
+            let root = home
+                .appendingPathComponent("Library", isDirectory: true)
+                .appendingPathComponent("Application Support", isDirectory: true)
+                .appendingPathComponent("Firefox", isDirectory: true)
+                .appendingPathComponent("Profiles", isDirectory: true)
+            #endif
+            return (root, "Firefox")
         }
     }
 
@@ -198,6 +213,29 @@ enum FirefoxCookieImporter {
     }
 
     private static func firefoxProfileCookieDBs(root: URL, labelPrefix: String) -> [FirefoxProfileCandidate] {
+        #if os(Linux)
+        // On Linux, Firefox stores profiles directly in ~/.mozilla/firefox/
+        // with profile directories like "xxxxxxxx.default" or "xxxxxxxx.default-release"
+        // We need to handle both the root and its "Profiles" subdirectory (for Flatpak installs)
+        var searchRoots = [root]
+
+        // Some Linux Firefox installations use a Profiles subdirectory
+        let profilesSubdir = root.appendingPathComponent("Profiles", isDirectory: true)
+        if FileManager.default.fileExists(atPath: profilesSubdir.path) {
+            searchRoots.append(profilesSubdir)
+        }
+
+        var allCandidates: [FirefoxProfileCandidate] = []
+        for searchRoot in searchRoots {
+            allCandidates.append(contentsOf: self.profilesInDirectory(searchRoot, labelPrefix: labelPrefix))
+        }
+        return allCandidates
+        #else
+        return self.profilesInDirectory(root, labelPrefix: labelPrefix)
+        #endif
+    }
+
+    private static func profilesInDirectory(_ root: URL, labelPrefix: String) -> [FirefoxProfileCandidate] {
         guard let entries = try? FileManager.default.contentsOfDirectory(
             at: root,
             includingPropertiesForKeys: [.isDirectoryKey],
@@ -234,9 +272,13 @@ enum FirefoxCookieImporter {
     private static func candidateHomes() -> [URL] {
         var homes: [URL] = []
         homes.append(FileManager.default.homeDirectoryForCurrentUser)
+
+        #if os(macOS)
         if let userHome = NSHomeDirectoryForUser(NSUserName()) {
             homes.append(URL(fileURLWithPath: userHome))
         }
+        #endif
+
         if let envHome = ProcessInfo.processInfo.environment["HOME"], !envHome.isEmpty {
             homes.append(URL(fileURLWithPath: envHome))
         }
@@ -249,4 +291,3 @@ enum FirefoxCookieImporter {
         }
     }
 }
-#endif

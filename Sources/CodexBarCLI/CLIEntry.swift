@@ -76,6 +76,7 @@ enum CodexBarCLI {
         let webDebugDumpHTML = values.flags.contains("webDebugDumpHtml")
         let webTimeout = Self.decodeWebTimeout(from: values) ?? 60
         let verbose = values.flags.contains("verbose")
+        let waybar = values.flags.contains("waybar")
         let useColor = Self.shouldUseColor()
         let fetcher = UsageFetcher()
         let claudeSource: ClaudeUsageDataSource = switch sourceMode {
@@ -166,20 +167,25 @@ enum CodexBarCLI {
             }
         }
 
-        switch format {
-        case .text:
-            if !sections.isEmpty {
-                print(sections.joined(separator: "\n\n"))
-            }
-        case .json:
-            if !payload.isEmpty {
-                let encoder = JSONEncoder()
-                encoder.dateEncodingStrategy = .iso8601
-                encoder.outputFormatting = pretty ? [.prettyPrinted, .sortedKeys] : []
-                if let data = try? encoder.encode(payload),
-                   let output = String(data: data, encoding: .utf8)
-                {
-                    print(output)
+        // Waybar output takes precedence over format
+        if waybar {
+            print(CLIRenderer.renderWaybar(payload))
+        } else {
+            switch format {
+            case .text:
+                if !sections.isEmpty {
+                    print(sections.joined(separator: "\n\n"))
+                }
+            case .json:
+                if !payload.isEmpty {
+                    let encoder = JSONEncoder()
+                    encoder.dateEncodingStrategy = .iso8601
+                    encoder.outputFormatting = pretty ? [.prettyPrinted, .sortedKeys] : []
+                    if let data = try? encoder.encode(payload),
+                       let output = String(data: data, encoding: .utf8)
+                    {
+                        print(output)
+                    }
                 }
             }
         }
@@ -295,25 +301,8 @@ enum CodexBarCLI {
     }
 
     private static func enabledProvidersFromDefaults() -> [UsageProvider] {
-        // Prefer the app's defaults domain so CLI mirrors in-app toggles.
-        let domains = [
-            "com.steipete.codexbar",
-            "com.steipete.codexbar.debug",
-        ]
-
-        var toggles: [String: Bool] = [:]
-        for domain in domains {
-            if let dict = UserDefaults(suiteName: domain)?.dictionary(forKey: "providerToggles") as? [String: Bool],
-               !dict.isEmpty
-            {
-                toggles = dict
-                break
-            }
-        }
-
-        if toggles.isEmpty {
-            toggles = UserDefaults.standard.dictionary(forKey: "providerToggles") as? [String: Bool] ?? [:]
-        }
+        // Load toggles from ConfigStore (handles platform-specific storage).
+        let toggles = ConfigStore.loadProviderToggles()
 
         return ProviderDefaults.metadata.compactMap { provider, meta in
             let isOn = toggles[meta.cliName] ?? meta.defaultEnabled
@@ -907,6 +896,9 @@ private struct UsageOptions: CommanderParsable {
 
     @Flag(name: .long("antigravity-plan-debug"), help: "Emit Antigravity planInfo fields (debug)")
     var antigravityPlanDebug: Bool = false
+
+    @Flag(name: .long("waybar"), help: "Output Waybar-compatible JSON (text, tooltip, class)")
+    var waybar: Bool = false
 }
 
 enum ProviderSelection: Sendable, ExpressibleFromArgument {

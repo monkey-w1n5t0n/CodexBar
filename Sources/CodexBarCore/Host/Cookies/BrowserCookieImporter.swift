@@ -12,41 +12,99 @@ public enum BrowserCookieSource: String, Sendable {
         case .firefox: "Firefox"
         }
     }
+
+    /// Whether this source is available on the current platform.
+    public var isAvailable: Bool {
+        #if os(Linux)
+        // Safari not available on Linux; Chrome requires Keychain on macOS
+        // but is simpler on Linux (no encryption for cookies)
+        switch self {
+        case .safari: return false
+        case .chrome: return false  // TODO: Implement Linux Chrome cookie decryption
+        case .firefox: return true
+        }
+        #else
+        return true
+        #endif
+    }
 }
 
 public enum BrowserCookieImportOrder: Sendable {
     case safariChromeFirefox
+    #if os(Linux)
+    case firefoxOnly
+    #endif
 
     public var sources: [BrowserCookieSource] {
         switch self {
         case .safariChromeFirefox:
+            #if os(Linux)
+            // On Linux, filter to only available sources
+            [.firefox]
+            #else
             [.safari, .chrome, .firefox]
+            #endif
+        #if os(Linux)
+        case .firefoxOnly:
+            [.firefox]
+        #endif
         }
     }
 
     public var displayLabel: String {
         switch self {
         case .safariChromeFirefox:
+            #if os(Linux)
+            "Firefox"
+            #else
             "Safari → Chrome → Firefox"
+            #endif
+        #if os(Linux)
+        case .firefoxOnly:
+            "Firefox"
+        #endif
         }
     }
 
     public var shortLabel: String {
         switch self {
         case .safariChromeFirefox:
+            #if os(Linux)
+            "Firefox"
+            #else
             "Safari/Chrome/Firefox"
+            #endif
+        #if os(Linux)
+        case .firefoxOnly:
+            "Firefox"
+        #endif
         }
     }
 
     public var loginHint: String {
         switch self {
         case .safariChromeFirefox:
+            #if os(Linux)
+            "Firefox"
+            #else
             "Safari, Chrome, or Firefox"
+            #endif
+        #if os(Linux)
+        case .firefoxOnly:
+            "Firefox"
+        #endif
         }
     }
-}
 
-#if os(macOS)
+    /// Returns the default import order for the current platform.
+    public static var platformDefault: BrowserCookieImportOrder {
+        #if os(Linux)
+        .firefoxOnly
+        #else
+        .safariChromeFirefox
+        #endif
+    }
+}
 
 public enum BrowserCookieOriginStrategy {
     case domainBased
@@ -86,17 +144,21 @@ public enum BrowserCookieImporter {
         case notFound(source: BrowserCookieSource, details: String)
         case accessDenied(source: BrowserCookieSource, details: String)
         case loadFailed(source: BrowserCookieSource, details: String)
+        case notSupported(source: BrowserCookieSource)
 
         public var errorDescription: String? {
             switch self {
             case let .notFound(_, details), let .accessDenied(_, details), let .loadFailed(_, details):
                 details
+            case let .notSupported(source):
+                "\(source.displayName) cookies are not supported on this platform"
             }
         }
 
         public var source: BrowserCookieSource {
             switch self {
-            case let .notFound(source, _), let .accessDenied(source, _), let .loadFailed(source, _):
+            case let .notFound(source, _), let .accessDenied(source, _),
+                 let .loadFailed(source, _), let .notSupported(source):
                 source
             }
         }
@@ -105,7 +167,7 @@ public enum BrowserCookieImporter {
             switch self {
             case let .accessDenied(_, details):
                 details
-            case .notFound, .loadFailed:
+            case .notFound, .loadFailed, .notSupported:
                 nil
             }
         }
@@ -116,7 +178,12 @@ public enum BrowserCookieImporter {
         matchingDomains domains: [String],
         logger: ((String) -> Void)? = nil) throws -> [BrowserCookieSourceRecords]
     {
+        guard source.isAvailable else {
+            throw ImportError.notSupported(source: source)
+        }
+
         switch source {
+        #if os(macOS)
         case .safari:
             do {
                 let records = try SafariCookieImporter.loadCookies(matchingDomains: domains, logger: logger)
@@ -164,6 +231,12 @@ public enum BrowserCookieImporter {
                     source: .chrome,
                     details: "Chrome cookie load failed: \(error.localizedDescription)")
             }
+        #else
+        case .safari:
+            throw ImportError.notSupported(source: .safari)
+        case .chrome:
+            throw ImportError.notSupported(source: .chrome)
+        #endif
         case .firefox:
             do {
                 let sources = try FirefoxCookieImporter.loadCookiesFromAllProfiles(matchingDomains: domains)
@@ -218,6 +291,7 @@ public enum BrowserCookieImporter {
         }
     }
 
+    #if os(macOS)
     private static func mapSafariError(_ error: SafariCookieImporter.ImportError) -> ImportError {
         switch error {
         case .cookieFileNotFound:
@@ -239,6 +313,7 @@ public enum BrowserCookieImporter {
             ImportError.loadFailed(source: .chrome, details: error.localizedDescription)
         }
     }
+    #endif
 
     private static func mapFirefoxError(_ error: FirefoxCookieImporter.ImportError) -> ImportError {
         switch error {
@@ -251,12 +326,14 @@ public enum BrowserCookieImporter {
         }
     }
 
+    #if os(macOS)
     private static func chromeExpiryDate(expiresUTC: Int64) -> Date? {
         guard expiresUTC > 0 else { return nil }
         let seconds = (Double(expiresUTC) / 1_000_000.0) - 11_644_473_600.0
         guard seconds > 0 else { return nil }
         return Date(timeIntervalSince1970: seconds)
     }
+    #endif
 
     private static func normalizeDomain(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -264,5 +341,3 @@ public enum BrowserCookieImporter {
         return trimmed
     }
 }
-
-#endif

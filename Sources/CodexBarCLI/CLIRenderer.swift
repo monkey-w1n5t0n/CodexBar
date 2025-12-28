@@ -84,3 +84,96 @@ struct RenderContext {
     let status: ProviderStatusPayload?
     let useColor: Bool
 }
+
+// MARK: - Waybar Output
+
+/// Waybar-compatible JSON output structure.
+struct WaybarOutput: Encodable {
+    /// Main text displayed in the bar.
+    let text: String
+    /// Tooltip shown on hover.
+    let tooltip: String
+    /// CSS class for styling (normal, warning, critical).
+    let `class`: String
+    /// Alternative text for accessibility.
+    let alt: String
+
+    init(text: String, tooltip: String, cssClass: String, alt: String = "codexbar") {
+        self.text = text
+        self.tooltip = tooltip
+        self.class = cssClass
+        self.alt = alt
+    }
+}
+
+extension CLIRenderer {
+    /// Renders provider payloads as Waybar-compatible JSON.
+    /// Shows the lowest remaining percentage across all providers.
+    static func renderWaybar(
+        _ payloads: [ProviderPayload],
+        config: CodexBarConfig = ConfigStore.load())
+        -> String
+    {
+        guard !payloads.isEmpty else {
+            return self.encodeWaybar(WaybarOutput(
+                text: "?",
+                tooltip: "No provider data available",
+                cssClass: "error"))
+        }
+
+        // Calculate usage percentages for each provider
+        var providerUsages: [(name: String, usedPercent: Double)] = []
+        for payload in payloads {
+            let used = payload.usage.primary.usedPercent ?? 0
+            providerUsages.append((name: payload.provider.capitalized, usedPercent: used))
+        }
+
+        // Find the highest used percentage (lowest remaining)
+        let maxUsed = providerUsages.map(\.usedPercent).max() ?? 0
+        let remaining = 100 - maxUsed
+
+        // Build tooltip with all provider percentages
+        let tooltipParts = providerUsages.map { provider in
+            let remaining = 100 - provider.usedPercent
+            return "\(provider.name): \(Int(remaining))%"
+        }
+        let tooltip = tooltipParts.joined(separator: " | ")
+
+        // Determine CSS class based on thresholds
+        let cssClass: String
+        if maxUsed >= config.waybar.criticalThreshold {
+            cssClass = "critical"
+        } else if maxUsed >= config.waybar.warningThreshold {
+            cssClass = "warning"
+        } else {
+            cssClass = "normal"
+        }
+
+        // Format text based on config
+        let text: String
+        switch config.waybar.format {
+        case "detailed":
+            text = "\(Int(remaining))% remaining"
+        default:  // "compact"
+            text = "\(Int(remaining))%"
+        }
+
+        let output = WaybarOutput(
+            text: text,
+            tooltip: tooltip,
+            cssClass: cssClass)
+
+        return self.encodeWaybar(output)
+    }
+
+    private static func encodeWaybar(_ output: WaybarOutput) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(output),
+              let json = String(data: data, encoding: .utf8)
+        else {
+            return #"{"text":"!","tooltip":"Encoding error","class":"error"}"#
+        }
+        return json
+    }
+}
